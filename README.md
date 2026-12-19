@@ -8,8 +8,6 @@
 ![scikit-learn](https://img.shields.io/badge/scikit--learn-1.9.0-047857?style=flat-square&logo=scikitlearn&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-app-047857?style=flat-square&logo=streamlit&logoColor=white)
 
-### [▶ Open the app](https://ml-group28-repeat-purchase.streamlit.app/)
-
 Project developed for the **Machine Learning** course at **NOVA IMS**, 2026/2027 · Group 28
 
 </div>
@@ -38,6 +36,8 @@ Everything & Then Some is a wholesaler whose customers have very different purch
 ## The app
 
 A small Streamlit app shows how the store could use the final model at the counter. From the customer ID and today's receipt, it estimates the probability of a return within 90 days, decides if the customer receives a coupon, and writes a short report for the managers.
+
+**[▶ Open the app](https://ml-group28-repeat-purchase.streamlit.app/)**
 
 ## Contents
 
