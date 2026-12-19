@@ -223,13 +223,22 @@ else:
     # A new customer: register the region and island before the prediction
     st.subheader(f"🆕 New customer {customer_id}: register the customer's details")
     regions = sorted(clients["commercial_region"].dropna().unique(), key=lambda r: int(region_code(r)[2:]))
-    islands = sorted(clients["island"].dropna().unique(), key=lambda i: int(i.split(":")[0].replace("Island IS", "")))
-    with st.form("register_form"):
-        col1, col2 = st.columns(2)
-        most_common = [region_code(r) for r in regions].index("RG17")   # the region of most customers
-        new_region = col1.selectbox("Commercial region", regions, index=most_common, format_func=region_code)
-        new_island = col2.selectbox("Island", ["No (mainland)"] + islands, format_func=lambda i: i.split(":")[0])
-        registered = st.form_submit_button("Register customer")
+    # In our records, all the customers of a region live on an island, or none does (Notebook 1),
+    # so the region decides which islands can be chosen. No form here: the island field must react to the region.
+    col1, col2 = st.columns(2)
+    most_common = [region_code(r) for r in regions].index("RG17")   # the region of most customers
+    new_region = col1.selectbox("Commercial region", regions, index=most_common, format_func=region_code, key=f"region_{customer_id}")
+    islands = sorted(clients.loc[clients["commercial_region"] == new_region, "island"].dropna().unique(),
+                     key=lambda i: int(i.split(":")[0].replace("Island IS", "")))
+    if len(islands) == 0:
+        new_island = "No (mainland)"
+        col2.selectbox("Island", [new_island], disabled=True, key=f"mainland_{customer_id}",
+                       help="The customers of this region live on the mainland.")
+    else:
+        new_island = col2.selectbox("Island", islands, index=None, placeholder="Choose the island",
+                                    format_func=lambda i: i.split(":")[0], key=f"island_{customer_id}_{new_region}",
+                                    help="All the customers of this region live on an island.")
+    registered = st.button("Register customer", disabled=new_island is None)
     if not registered:
         st.stop()
     if new_island == "No (mainland)":
@@ -344,7 +353,7 @@ with left:
   <div class="line"><span>Date</span><span>{receipt_date}</span></div>
   <div class="line"><span>Lines</span><span>{receipt['items']}</span></div>
   <div class="line"><span>Value</span><span>{receipt['gross']:.2f} EUR</span></div>
-  <div class="line"><span>Discounts</span><span>-{receipt['discount']:.2f} EUR</span></div>
+  <div class="line"><span>Discounts</span><span>{-receipt['discount'] or 0:.2f} EUR</span></div>
   <div class="line"><span>Tax ({receipt['tax rate']:g}%)</span><span>{receipt['tax']:.2f} EUR</span></div>
   {coupon_line}
   <hr>
@@ -432,7 +441,7 @@ def ticket_image(lines, green, min_height=270):
 
 
 receipt_lines = ["EVERYTHING & THEN SOME", "- " * 18, ("Customer ID", customer), ("Date", receipt_date),
-                 ("Lines", str(receipt["items"])), ("Value", f"{receipt['gross']:.2f} EUR"), ("Discounts", f"-{receipt['discount']:.2f} EUR"),
+                 ("Lines", str(receipt["items"])), ("Value", f"{receipt['gross']:.2f} EUR"), ("Discounts", f"{-receipt['discount'] or 0:.2f} EUR"),
                  (f"Tax ({receipt['tax rate']:g}%)", f"{receipt['tax']:.2f} EUR")]
 if status:
     receipt_lines.append((f"Coupon {receipt['coupon presented']}%", status))
