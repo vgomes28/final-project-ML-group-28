@@ -1,10 +1,9 @@
-"""Features that can be computed at the counter: the customer's record, the list of past purchases and today's receipt."""
+"""The 16 columns of the final model (Notebook 3), computed at the counter from the customer's past purchases and today's receipt."""
 import numpy as np
 import pandas as pd
 
-# Commercial regions with at least 1% of the training purchases (checked in NB4).
-# Any other region counts as "Other", like in the final model.
-COMMON_REGIONS = ["RG17", "RG23", "RG18", "RG24", "RG29", "RG27", "RG31", "RG28", "RG9", "RG19", "RG34"]
+PEAK_MONTHS = [3, 7, 11]      # the busiest months (Notebook 2, section 4.6)
+MAX_EXPECTED = 3              # limit of expected_purchases_90d: "three or more" (Notebook 2, section 4.6)
 
 
 def region_code(region):
@@ -14,57 +13,62 @@ def region_code(region):
     return region.split(":")[0].replace("Region ", "")
 
 
-def counter_features(history, purchase_date, total, line_discount, n_items, region, has_island, since_year):
-    """history: past purchases of this customer (columns purchase_date, total). An empty history means a new customer.
-    region, has_island, since_year: from the customer's record (asked at the counter for a new customer)."""
+def counter_features(history, purchase_date, tax, line_discount, since_year, busy_day):
+    """Same rules as Notebook 2, with log1p where Notebook 2 uses it.
+
+    history: past purchases of this customer, with the columns purchase_date, total, busy (1 if many customers
+             bought on that day) and returned (known answer of the training purchases, empty for the others).
+    busy_day: 1 if today is a busy day. Its real value is only known when the day ends, so the employee gives it.
+    """
     history = history[history["purchase_date"] < purchase_date].sort_values("purchase_date")
+    n = len(history)
     days_ago = (purchase_date - history["purchase_date"]).dt.days
-    code = region_code(region)
-    month = purchase_date.month
-    row = {
-        "is_first_purchase": int(len(history) == 0),
-        "purchases_before": len(history),
-        "purchases_365d": int((days_ago <= 365).sum()),
-        "purchases_90d": int((days_ago <= 90).sum()),
-        "log_spend_365d": np.log1p(history.loc[days_ago <= 365, "total"].sum()),
-        "log_total": np.log1p(total),
-        "discount_pct": line_discount / (total + line_discount) if total + line_discount > 0 else 0,
-        "log_items": np.log1p(n_items),
+    gaps = history["purchase_date"].diff().dt.days.dropna()
+
+    # Was each earlier purchase followed by another one within 90 days? The known answer, or the dates if there is none
+    next_date = history["purchase_date"].shift(-1).fillna(purchase_date)
+    from_dates = ((next_date - history["purchase_date"]).dt.days <= 90).astype(float)
+    repeated = history["returned"].fillna(from_dates)
+
+    # Expected purchases in the next 90 days: yearly pace x share of the past purchases made in this part of the year
+    count_365d = int((days_ago <= 365).sum())
+    same_season = ((-days_ago) % 364).between(1, 90).sum()
+    expected = min((count_365d + 1) * (same_season + 1) / (n + 4), MAX_EXPECTED)
+
+    # Days of the next 90 that fall in a peak month, and the habit of buying on busy days
+    next_days = pd.date_range(purchase_date + pd.Timedelta(days=1), periods=90)
+    peak_days = int(next_days.month.isin(PEAK_MONTHS).sum())
+    busy_share = (history["busy"].sum() + 1) / (n + 2)
+
+    return {
+        # Today's purchase
+        "Total Imp_": np.log1p(tax),
+        "Total Desc_ Linha": np.log1p(line_discount),
+        "busy_day": int(busy_day),
+        "peak_days_next_90d": peak_days,
+        # History (empty values are filled with the training medians, as in Notebook 3)
+        "days_since_previous_purchase": np.log1p(days_ago.iloc[-1]) if n >= 1 else np.nan,
+        "prior_max_purchase_value": np.log1p(history["total"].max()) if n >= 1 else np.nan,
+        "prior_mean_gap_days": np.log1p(gaps.mean()) if n >= 2 else np.nan,
+        "prior_std_gap_days": np.log1p(gaps.std(ddof=1)) if n >= 3 else np.nan,
+        "purchase_count_90d": np.log1p((days_ago <= 90).sum()),
+        "purchase_count_180d": np.log1p((days_ago <= 180).sum()),
+        "spend_180d": np.log1p(history.loc[days_ago <= 180, "total"].sum()),
+        "past_repeat_share": (repeated.sum() + 1) / (n + 2),
+        "expected_purchases_90d": np.log1p(expected),
+        "past_busy_share": busy_share,
+        "peak_x_busy": peak_days / 31 * busy_share,
         # Customer record
-        "has_island": int(has_island),
-        "region_RG23": int(code == "RG23"),
-        "region_RG24": int(code == "RG24"),
-        "region_other": int(code != "" and code not in COMMON_REGIONS),
         "customer_since_year": since_year,
-        # Month of the purchase, in the same 4-month cycle as the final model
-        "month_jan_may_sep": int(month in [1, 5, 9]),
-        "month_feb_jun_oct": int(month in [2, 6, 10]),
+        # Not used by the model: only to know the type of customer
+        "purchases_before": n,
+        "purchases_365d": count_365d,
     }
-    if len(history) > 0:
-        row["log_days_since_previous"] = np.log1p(days_ago.iloc[-1])
-        row["log_tenure_days"] = np.log1p(days_ago.iloc[0])
-        row["log_mean_value"] = np.log1p(history["total"].mean())
-        row["log_max_value"] = np.log1p(history["total"].max())
-        gaps = history["purchase_date"].diff().dt.days.dropna()
-        row["log_mean_gap"] = np.log1p(gaps.mean()) if len(gaps) > 0 else np.nan
-        row["log_std_gap"] = np.log1p(gaps.std()) if len(gaps) > 1 else np.nan
-        # Share of the earlier purchases followed by another purchase within 90 days.
-        # Only purchases older than 90 days count: for newer ones the answer is not known yet.
-        dates = history["purchase_date"].tolist() + [purchase_date]
-        followed = [(dates[i + 1] - dates[i]).days <= 90 for i in range(len(history))]
-        old_enough = (days_ago > 90).tolist()
-        known = [f for f, o in zip(followed, old_enough) if o]
-        row["past_repeat_share"] = np.mean(known) if len(known) > 0 else np.nan
-    else:
-        for c in ["log_days_since_previous", "log_tenure_days", "log_mean_value", "log_max_value",
-                  "log_mean_gap", "log_std_gap", "past_repeat_share"]:
-            row[c] = np.nan
-    return row
 
 
 def customer_segment(row):
     """Type of customer, used to show how reliable the prediction is."""
-    if row["is_first_purchase"] == 1:
+    if row["purchases_before"] == 0:
         return "First purchase"
     if row["purchases_365d"] == 0:
         return "0 in last year"

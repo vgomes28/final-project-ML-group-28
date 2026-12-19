@@ -3,7 +3,7 @@ Repeat purchase app (Group 28, Machine Learning 2026/2027).
 
 The counter: a customer makes a purchase today, the receipt goes into the system and the model predicts,
 from the customer's past purchases, whether they will buy again within 90 days.
-The model, the purchase history and the customer records were saved in Notebook 4 (counter model).
+The model is the final model of Notebook 3; Notebook 4 saved it here with the purchase history and the customer records.
 A customer ID that is not in our records is a new customer: the app asks for the region and island first.
 """
 from pathlib import Path
@@ -19,13 +19,12 @@ import streamlit as st
 
 from counter_features import counter_features, customer_segment, region_code
 
-THRESHOLD = 0.45   # decision threshold of the final model (Notebook 3)
 # Coupon policy (Notebook 4, section 7.2): a business rule, not an effect measured by the model
 # Three fixed tiers, all above the store's median line discount (13%); the closer to 0.40, the larger the coupon.
 # The coupon guarantees a minimum discount: the customer gets the larger of the coupon and the line discount,
 # and a coupon that is not needed (line discount larger) is kept for a later purchase.
 COUPON_TIERS = [(0.45, 0.25), (0.50, 0.20), (0.55, 0.15)]   # (upper limit of the probability, coupon)
-ZONE_LOW, ZONE_HIGH = 0.40, 0.55   # uncertain zone (about half of these purchases return): only here a coupon is given
+ZONE_LOW, ZONE_HIGH = 0.40, 0.55   # uncertain zone, from the threshold of the final model (0.40): only here a coupon is given
 COUPON_DAYS = 60         # the coupon expires before the 90-day window ends
 INACTIVE_COUPON = 0.13   # inactive customers coming back: the store's median line discount, no more than a loyal customer gets
 
@@ -48,7 +47,7 @@ div[data-testid="stButton"] button:hover { background-color: #065f46; color: whi
     background: #fffdf7; color: #222; font-family: "Courier New", monospace;
     padding: 18px 22px; border-radius: 6px; box-shadow: 0 2px 10px rgba(0,0,0,0.18);
     border-top: 6px dotted #ccc; border-bottom: 6px dotted #ccc; max-width: 420px; min-width: 300px;
-    height: 250px; box-sizing: border-box; animation: print 1s ease-out both;
+    height: 275px; box-sizing: border-box; animation: print 1s ease-out both;
 }
 .receipt .shop { text-align: center; font-weight: bold; font-size: 1.1em; }
 .receipt .line { display: flex; justify-content: space-between; }
@@ -57,7 +56,7 @@ div[data-testid="stButton"] button:hover { background-color: #065f46; color: whi
     background: linear-gradient(90deg, #047857, #34d399); color: white; text-align: center;
     padding: 22px; border-radius: 12px; border: 3px dashed white; max-width: 420px;
     font-family: "Courier New", monospace; min-width: 300px;
-    height: 250px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center;
+    height: 275px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center;
     animation: print 1s ease-out both;
 }
 /* The receipt and the coupon are printed together; the rest appears when they are done */
@@ -84,11 +83,12 @@ def load_data():
     history = pd.read_csv(folder / "history.csv", parse_dates=["purchase_date"])
     reliability = pd.read_csv(folder / "app_reliability.csv", index_col="segment")["AUC"]
     clients = pd.read_csv(folder / "clients.csv", index_col="customer_id")
-    return history, reliability, clients
+    typical = pd.read_csv(folder / "typical.csv", index_col="value")   # median, mean and spread of the training purchases
+    return history, reliability, clients, typical
 
 
 model = load_model()
-history, reliability, clients = load_data()
+history, reliability, clients, typical = load_data()
 
 # Why the model is more or less reliable for each type of customer
 reliability_reason = {
@@ -123,22 +123,6 @@ def reliability_label(auc):
     return "good"
 
 
-# Plain names of the model's features, for the explanation
-feature_names = {
-    "is_first_purchase": "first purchase", "purchases_before": "number of earlier purchases",
-    "purchases_365d": "purchases in the last 365 days", "purchases_90d": "purchases in the last 90 days",
-    "log_spend_365d": "amount spent in the last 365 days", "log_total": "amount paid today",
-    "discount_pct": "discount today", "log_items": "lines on the receipt",
-    "log_days_since_previous": "days since the previous purchase", "log_tenure_days": "time as a customer",
-    "log_mean_value": "usual purchase value", "log_mean_gap": "usual time between purchases",
-    "past_repeat_share": "past returns within 90 days", "log_max_value": "largest earlier purchase",
-    "log_std_gap": "regularity of the visits", "has_island": "lives on an island",
-    "region_RG23": "region RG23", "region_RG24": "region RG24", "region_other": "a less common region",
-    "customer_since_year": "year the customer joined", "month_jan_may_sep": "month (Jan/May/Sep)",
-    "month_feb_jun_oct": "month (Feb/Jun/Oct)",
-}
-
-
 def compare_label(z):
     """How far a value is from most training purchases, in standard deviations."""
     if z >= 2:
@@ -166,8 +150,15 @@ with st.form("receipt_form"):
     purchase_date = col2.date_input("Date", pd.Timestamp.today(), key=f"purchase_date_{form_round}")
     col1, col2, col3 = st.columns(3)
     total = col1.number_input("Total paid (EUR)", min_value=0.0, value=500.0, step=10.0, key=f"total_{form_round}")
-    line_discount = col2.number_input("Line discounts (EUR)", min_value=0.0, value=0.0, step=5.0, key=f"line_discount_{form_round}")
-    n_items = col3.number_input("Lines on the receipt", min_value=1, value=10, step=1, key=f"n_items_{form_round}")
+    tax = col2.number_input("Tax included (EUR)", min_value=0.0, value=93.5, step=1.0, key=f"tax_{form_round}")
+    line_discount = col3.number_input("Line discounts (EUR)", min_value=0.0, value=0.0, step=5.0, key=f"line_discount_{form_round}")
+    col1, col2 = st.columns([1, 2], vertical_alignment="bottom")
+    n_items = col1.number_input("Lines on the receipt", min_value=1, value=10, step=1, key=f"n_items_{form_round}")
+    # busy_day: 15 or more different customers on the same day (Notebook 2). Only known when the day ends,
+    # so the employee says if it is expected
+    busy_today = col2.checkbox("Busy day (15 or more customers expected today)", key=f"busy_{form_round}",
+                               help="Tick it if at least 15 different customers are expected to buy today, for example "
+                                    "during a fair or a campaign. If you are not sure, leave it empty.")
     # Only the store's coupon values exist (13% for inactive customers, 15/20/25% for undecided ones)
     coupon_choice = st.radio("Coupon presented?", ["No", "Yes, 13%", "Yes, 15%", "Yes, 20%", "Yes, 25%"], horizontal=True, key=f"coupon_choice_{form_round}")
     coupon_presented = 0 if coupon_choice == "No" else int(coupon_choice.replace("Yes, ", "").replace("%", ""))
@@ -184,9 +175,12 @@ if sent:
     coupon_value = gross * coupon_presented / 100 if coupon_valid else 0.0
     coupon_used = coupon_value > line_discount
     if coupon_used:
-        line_discount, total = coupon_value, gross - coupon_value
+        new_total = gross - coupon_value
+        tax = tax * new_total / total if total > 0 else 0.0   # the tax falls in the same proportion as the total
+        line_discount, total = coupon_value, new_total
     st.session_state["receipt"] = {"customer": customer_text.strip(), "date": pd.Timestamp(purchase_date),
-                                   "total": total, "discount": line_discount, "items": n_items,
+                                   "total": total, "tax": tax, "discount": line_discount, "items": n_items,
+                                   "busy day": busy_today,
                                    "coupon presented": coupon_presented, "coupon used": coupon_used,
                                    "coupon minimum": coupon_minimum, "coupon valid": coupon_valid}
 
@@ -211,7 +205,7 @@ elif customer_id in st.session_state["registered"]:
     region, island, since_year = st.session_state["registered"][customer_id]
     new_customer = True
 elif customer_id in set(history["customer_id"]):
-    region, island, since_year = np.nan, np.nan, np.nan   # bought before but has no record: the model fills the gaps
+    region, island, since_year = np.nan, np.nan, np.nan   # bought before but has no record: the model fills the joining year
     new_customer = False
 else:
     # A new customer: register the region and island before the prediction
@@ -238,9 +232,9 @@ if new_customer:
 
 # ---------- Prediction ----------
 past = history[(history["customer_id"] == customer_id) & (history["purchase_date"] < receipt["date"])]
-features = counter_features(past, receipt["date"], receipt["total"], receipt["discount"], receipt["items"],
-                            region, pd.notna(island), since_year)
-probability = model.predict_proba(pd.DataFrame([features]))[0, 1]
+features = counter_features(past, receipt["date"], receipt["tax"], receipt["discount"], since_year, receipt["busy day"])
+row = pd.DataFrame([features])[list(model.feature_names_in_)].astype(float)
+probability = model.predict_proba(row)[0, 1]
 segment = customer_segment(features)
 coupon, flag = decide(segment, probability)
 has_coupon = receipt.get("coupon presented", 0) > 0
@@ -265,24 +259,29 @@ else:
 valid_until = (receipt["date"] + pd.Timedelta(days=COUPON_DAYS)).date()
 
 # ---------- Comparison with the other purchases and with the customer's own habits ----------
-imputer, scaler, logistic = model[0], model[1], model[2]
-row = pd.DataFrame([features])[model.feature_names_in_]
-scaled = scaler.transform(imputer.transform(row))[0]
-z = dict(zip(model.feature_names_in_, scaled))
-typical = dict(zip(model.feature_names_in_, imputer.statistics_))   # medians of the training purchases
+gross_today = receipt["total"] + receipt["discount"]
+today = {
+    "log_total": np.log1p(receipt["total"]),
+    "discount_pct": receipt["discount"] / gross_today if gross_today > 0 else 0.0,
+    "log_items": np.log1p(receipt["items"]),
+    "purchases_365d": features["purchases_365d"],
+    "days_since_previous_purchase": features["days_since_previous_purchase"],
+    "past_repeat_share": features["past_repeat_share"],
+}
+z = {name: (value - typical.loc[name, "mean"]) / typical.loc[name, "std"] for name, value in today.items()}
+usual = typical["median"]
 
 table = [
-    ["Amount paid", f"{receipt['total']:.2f} EUR", f"{np.expm1(typical['log_total']):.0f} EUR", compare_label(z["log_total"])],
-    ["Discount", f"{features['discount_pct']:.1%}", f"{typical['discount_pct']:.1%}", compare_label(z["discount_pct"])],
-    ["Lines on the receipt", f"{receipt['items']}", f"{np.expm1(typical['log_items']):.0f}", compare_label(z["log_items"])],
-    ["Purchases in the last 365 days", f"{features['purchases_365d']}", f"{typical['purchases_365d']:.0f}", compare_label(z["purchases_365d"])],
+    ["Amount paid", f"{receipt['total']:.2f} EUR", f"{np.expm1(usual['log_total']):.0f} EUR", compare_label(z["log_total"])],
+    ["Discount", f"{today['discount_pct']:.1%}", f"{usual['discount_pct']:.1%}", compare_label(z["discount_pct"])],
+    ["Lines on the receipt", f"{receipt['items']}", f"{np.expm1(usual['log_items']):.0f}", compare_label(z["log_items"])],
+    ["Purchases in the last 365 days", f"{features['purchases_365d']}", f"{usual['purchases_365d']:.0f}", compare_label(z["purchases_365d"])],
 ]
 if len(past) > 0:
-    table.append(["Days since the previous purchase", f"{np.expm1(features['log_days_since_previous']):.0f}",
-                  f"{np.expm1(typical['log_days_since_previous']):.0f}", compare_label(z["log_days_since_previous"])])
-if pd.notna(features["past_repeat_share"]):
+    table.append(["Days since the previous purchase", f"{np.expm1(features['days_since_previous_purchase']):.0f}",
+                  f"{np.expm1(usual['days_since_previous_purchase']):.0f}", compare_label(z["days_since_previous_purchase"])])
     table.append(["Past returns within 90 days", f"{features['past_repeat_share']:.0%}",
-                  f"{typical['past_repeat_share']:.0%}", compare_label(z["past_repeat_share"])])
+                  f"{usual['past_repeat_share']:.0%}", compare_label(z["past_repeat_share"])])
 
 alerts = []
 if new_customer:
@@ -297,16 +296,13 @@ if len(past) > 0:
     elif ratio <= 1 / 3:
         alerts.append(f"Today's amount is much smaller than this customer's usual purchase ({ratio:.0%} of it).")
     if len(past) >= 2:
-        usual_gap = np.expm1(features["log_mean_gap"])
-        gap_today = np.expm1(features["log_days_since_previous"])
+        usual_gap = np.expm1(features["prior_mean_gap_days"])
+        gap_today = np.expm1(features["days_since_previous_purchase"])
         if gap_today >= 2 * usual_gap:
             alerts.append(f"The customer was away for {gap_today:.0f} days but usually comes back every {usual_gap:.0f} days.")
 for item in table:
     if item[3].startswith("⚠️"):
         alerts.append(f"{item[0]}: {item[1]}, {item[3][3:]} (typical {item[2]}).")
-
-contributions = pd.Series(logistic.coef_[0] * scaled, index=model.feature_names_in_)
-top = contributions.abs().sort_values(ascending=False).index[:3]
 
 # ---------- Receipt and coupon, printed ----------
 left, right = st.columns(2)
@@ -323,7 +319,7 @@ if receipt.get("coupon presented", 0) > 0:
     coupon_line = f'<div class="line"><span>Coupon {receipt["coupon presented"]}%</span><span>{status}</span></div>'
 
 # The receipt and the ticket keep the same height; the coupon line adds one row to both
-box_style = 'style="height: 282px"' if coupon_line else ""
+box_style = 'style="height: 305px"' if coupon_line else ""
 
 with left:
     st.subheader("What the system sees")
@@ -335,6 +331,7 @@ with left:
   <div class="line"><span>Date</span><span>{receipt['date'].date()}</span></div>
   <div class="line"><span>Lines</span><span>{receipt['items']}</span></div>
   <div class="line"><span>Discounts</span><span>-{receipt['discount']:.2f} EUR</span></div>
+  <div class="line"><span>Tax included</span><span>{receipt['tax']:.2f} EUR</span></div>
   {coupon_line}
   <hr>
   <div class="line"><b>TOTAL PAID</b><b>{receipt['total']:.2f} EUR</b></div>
@@ -421,7 +418,8 @@ def ticket_image(lines, green, min_height=270):
 
 
 receipt_lines = ["EVERYTHING & THEN SOME", "- " * 18, ("Customer ID", customer), ("Date", str(receipt["date"].date())),
-                 ("Lines", str(receipt["items"])), ("Discounts", f"-{receipt['discount']:.2f} EUR")]
+                 ("Lines", str(receipt["items"])), ("Discounts", f"-{receipt['discount']:.2f} EUR"),
+                 ("Tax included", f"{receipt['tax']:.2f} EUR")]
 if status:
     receipt_lines.append((f"Coupon {receipt['coupon presented']}%", status))
 receipt_lines += ["- " * 18, ("TOTAL PAID", f"{receipt['total']:.2f} EUR")]
