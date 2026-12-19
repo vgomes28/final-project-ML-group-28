@@ -47,7 +47,7 @@ div[data-testid="stButton"] button:hover { background-color: #065f46; color: whi
     background: #fffdf7; color: #222; font-family: "Courier New", monospace;
     padding: 18px 22px; border-radius: 6px; box-shadow: 0 2px 10px rgba(0,0,0,0.18);
     border-top: 6px dotted #ccc; border-bottom: 6px dotted #ccc; max-width: 420px; min-width: 300px;
-    height: 275px; box-sizing: border-box; animation: print 1s ease-out both;
+    height: 300px; box-sizing: border-box; animation: print 1s ease-out both;
 }
 .receipt .shop { text-align: center; font-weight: bold; font-size: 1.1em; }
 .receipt .line { display: flex; justify-content: space-between; }
@@ -56,7 +56,7 @@ div[data-testid="stButton"] button:hover { background-color: #065f46; color: whi
     background: linear-gradient(90deg, #047857, #34d399); color: white; text-align: center;
     padding: 22px; border-radius: 12px; border: 3px dashed white; max-width: 420px;
     font-family: "Courier New", monospace; min-width: 300px;
-    height: 275px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center;
+    height: 300px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center;
     animation: print 1s ease-out both;
 }
 /* The receipt and the coupon are printed together; the rest appears when they are done */
@@ -147,39 +147,51 @@ with st.form("receipt_form"):
     st.write("**Today's purchase**")
     col1, col2 = st.columns(2)
     customer_text = col1.text_input("Customer ID", "", key=f"customer_text_{form_round}")
-    purchase_date = col2.date_input("Date", pd.Timestamp.today(), key=f"purchase_date_{form_round}")
+    purchase_date = col2.date_input("Date", pd.Timestamp.today(), format="DD/MM/YYYY", key=f"purchase_date_{form_round}")
     col1, col2, col3 = st.columns(3)
-    total = col1.number_input("Total paid (EUR)", min_value=0.0, value=500.0, step=10.0, key=f"total_{form_round}")
-    tax = col2.number_input("Tax included (EUR)", min_value=0.0, value=93.5, step=1.0, key=f"tax_{form_round}")
-    line_discount = col3.number_input("Line discounts (EUR)", min_value=0.0, value=0.0, step=5.0, key=f"line_discount_{form_round}")
+    # Same calculation as the invoices (Notebook 1): value - discounts = net value; net value + tax = total to pay
+    gross = col1.number_input("Value before discounts, without tax (EUR)", min_value=0.0, value=400.0, step=10.0, key=f"gross_{form_round}")
+    line_discount = col2.number_input("Line discounts (EUR)", min_value=0.0, value=0.0, step=5.0, key=f"line_discount_{form_round}")
+    tax_rate = col3.number_input("Tax rate (%)", min_value=0.0, max_value=100.0, value=23.0, step=1.0, key=f"tax_rate_{form_round}",
+                                 help="Applied to the value after discounts. Use 0 if the purchase has no tax.")
     col1, col2 = st.columns([1, 2], vertical_alignment="bottom")
     n_items = col1.number_input("Lines on the receipt", min_value=1, value=10, step=1, key=f"n_items_{form_round}")
     # busy_day: 15 or more different customers on the same day (Notebook 2). Only known when the day ends,
     # so the employee says if it is expected
     busy_today = col2.checkbox("Busy day (15 or more customers expected today)", key=f"busy_{form_round}",
                                help="Tick it if at least 15 different customers are expected to buy today, for example "
-                                    "during a fair or a campaign. If you are not sure, leave it empty.")
+                                    "during a fair or a campaign. If you are not sure, please leave it empty.")
     # Only the store's coupon values exist (13% for inactive customers, 15/20/25% for undecided ones)
     coupon_choice = st.radio("Coupon presented?", ["No", "Yes, 13%", "Yes, 15%", "Yes, 20%", "Yes, 25%"], horizontal=True, key=f"coupon_choice_{form_round}")
     coupon_presented = 0 if coupon_choice == "No" else int(coupon_choice.replace("Yes, ", "").replace("%", ""))
     sent = st.form_submit_button("Submit data")
 
+def invoice(gross, discount, tax_rate):
+    """Tax and total to pay, calculated as in the store's invoices: the tax is applied after the discounts."""
+    tax = round((gross - discount) * tax_rate / 100, 2)
+    return tax, round(gross - discount + tax, 2)
+
+
+if sent and line_discount > gross:
+    st.session_state.pop("receipt", None)
+    st.error("The discounts cannot be larger than the value of the purchase.")
+    st.stop()
+
 if sent:
-    # The coupon guarantees a minimum discount: the larger of the coupon and the line discount is applied
-    gross = total + line_discount                     # value before any discount
+    tax, total = invoice(gross, line_discount, tax_rate)
     # The coupon is only valid on purchases of at least the customer's usual (median) purchase
     earlier = history[(history["customer_id"].astype(str) == customer_text.strip())
                       & (history["purchase_date"] < pd.Timestamp(purchase_date))]
     coupon_minimum = earlier["total"].median() if len(earlier) > 0 else 0.0
     coupon_valid = total >= coupon_minimum
-    coupon_value = gross * coupon_presented / 100 if coupon_valid else 0.0
+    # The coupon guarantees a minimum discount: the larger of the coupon and the line discount is applied
+    coupon_value = round(gross * coupon_presented / 100, 2) if coupon_valid else 0.0
     coupon_used = coupon_value > line_discount
     if coupon_used:
-        new_total = gross - coupon_value
-        tax = tax * new_total / total if total > 0 else 0.0   # the tax falls in the same proportion as the total
-        line_discount, total = coupon_value, new_total
+        line_discount = coupon_value
+        tax, total = invoice(gross, line_discount, tax_rate)
     st.session_state["receipt"] = {"customer": customer_text.strip(), "date": pd.Timestamp(purchase_date),
-                                   "total": total, "tax": tax, "discount": line_discount, "items": n_items,
+                                   "gross": gross, "total": total, "tax": tax, "tax rate": tax_rate, "discount": line_discount, "items": n_items,
                                    "busy day": busy_today,
                                    "coupon presented": coupon_presented, "coupon used": coupon_used,
                                    "coupon minimum": coupon_minimum, "coupon valid": coupon_valid}
@@ -256,7 +268,8 @@ elif probability >= ZONE_LOW:
     colour, predicted = "#d97706", "uncertain"
 else:
     colour, predicted = "#dc2626", "will probably not return"
-valid_until = (receipt["date"] + pd.Timedelta(days=COUPON_DAYS)).date()
+valid_until = (receipt["date"] + pd.Timedelta(days=COUPON_DAYS)).strftime("%d/%m/%Y")
+receipt_date = receipt["date"].strftime("%d/%m/%Y")
 
 # ---------- Comparison with the other purchases and with the customer's own habits ----------
 gross_today = receipt["total"] + receipt["discount"]
@@ -319,7 +332,7 @@ if receipt.get("coupon presented", 0) > 0:
     coupon_line = f'<div class="line"><span>Coupon {receipt["coupon presented"]}%</span><span>{status}</span></div>'
 
 # The receipt and the ticket keep the same height; the coupon line adds one row to both
-box_style = 'style="height: 305px"' if coupon_line else ""
+box_style = 'style="height: 330px"' if coupon_line else ""
 
 with left:
     st.subheader("What the system sees")
@@ -328,10 +341,11 @@ with left:
   <div class="shop">EVERYTHING &amp; THEN SOME</div>
   <hr>
   <div class="line"><span>Customer ID</span><span>{customer}</span></div>
-  <div class="line"><span>Date</span><span>{receipt['date'].date()}</span></div>
+  <div class="line"><span>Date</span><span>{receipt_date}</span></div>
   <div class="line"><span>Lines</span><span>{receipt['items']}</span></div>
+  <div class="line"><span>Value</span><span>{receipt['gross']:.2f} EUR</span></div>
   <div class="line"><span>Discounts</span><span>-{receipt['discount']:.2f} EUR</span></div>
-  <div class="line"><span>Tax included</span><span>{receipt['tax']:.2f} EUR</span></div>
+  <div class="line"><span>Tax ({receipt['tax rate']:g}%)</span><span>{receipt['tax']:.2f} EUR</span></div>
   {coupon_line}
   <hr>
   <div class="line"><b>TOTAL PAID</b><b>{receipt['total']:.2f} EUR</b></div>
@@ -417,9 +431,9 @@ def ticket_image(lines, green, min_height=270):
     return buffer.getvalue()
 
 
-receipt_lines = ["EVERYTHING & THEN SOME", "- " * 18, ("Customer ID", customer), ("Date", str(receipt["date"].date())),
-                 ("Lines", str(receipt["items"])), ("Discounts", f"-{receipt['discount']:.2f} EUR"),
-                 ("Tax included", f"{receipt['tax']:.2f} EUR")]
+receipt_lines = ["EVERYTHING & THEN SOME", "- " * 18, ("Customer ID", customer), ("Date", receipt_date),
+                 ("Lines", str(receipt["items"])), ("Value", f"{receipt['gross']:.2f} EUR"), ("Discounts", f"-{receipt['discount']:.2f} EUR"),
+                 (f"Tax ({receipt['tax rate']:g}%)", f"{receipt['tax']:.2f} EUR")]
 if status:
     receipt_lines.append((f"Coupon {receipt['coupon presented']}%", status))
 receipt_lines += ["- " * 18, ("TOTAL PAID", f"{receipt['total']:.2f} EUR")]
@@ -510,10 +524,10 @@ elif coupon > 0:
     coupon_file, coupon_name = f"coupon_{customer}.png", "coupon"
 else:
     coupon_file, coupon_name = f"thank_you_{customer}.png", "thank-you note"
-subject = f"Counter report: customer {customer}, {receipt['date'].date()}"
+subject = f"Counter report: customer {customer}, {receipt_date}"
 paragraphs_list = [
     "Dear managers,",
-    f"Today ({receipt['date'].date()}), customer {customer} came to the store and spent {receipt['total']:.2f} EUR, {compared}. {history_sentence}",
+    f"Today ({receipt_date}), customer {customer} came to the store and spent {receipt['total']:.2f} EUR, {compared}. {history_sentence}",
     prediction_sentence,
     reliability_sentence,
     "Points to note:\n" + "\n".join(f"- {a}" for a in alerts) if alerts else "",
